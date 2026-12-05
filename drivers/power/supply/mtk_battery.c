@@ -2593,6 +2593,23 @@ void fg_custom_init_from_dts(struct platform_device *dev,
 			fg_custom_parse_table(gm, np, node_name,
 				fg_table_cust_data->fg_profile[i].fg_profile, column);
 
+		if (!of_find_property(np, "g_Q_MAX", NULL) &&
+		    fg_table_cust_data->fg_profile[i].size > 0) {
+			int sz = fg_table_cust_data->fg_profile[i].size;
+			int dt_qmax =
+				fg_table_cust_data->fg_profile[i].fg_profile[sz - 1].mah / 10;
+
+			if (dt_qmax > 0) {
+				fg_table_cust_data->fg_profile[i].q_max = dt_qmax;
+				if (!of_find_property(np, "g_Q_MAX_H_CURRENT", NULL))
+					fg_table_cust_data->fg_profile[i].q_max_h_current =
+						dt_qmax > 300 ? dt_qmax - 300 : dt_qmax;
+				bm_err(gm, "dts g_Q_MAX absent, derived t%d q_max=%d q_max_h=%d\n",
+					i, fg_table_cust_data->fg_profile[i].q_max,
+					fg_table_cust_data->fg_profile[i].q_max_h_current);
+			}
+		}
+
 		ret = snprintf(node_name, 50, "battery%d_r_ratio_profile_t%d_num", bat_id, i);
 		if (ret >= 0)
 			fg_read_dts_val(gm, np, node_name,
