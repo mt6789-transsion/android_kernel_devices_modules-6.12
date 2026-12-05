@@ -149,13 +149,15 @@ int mtk_session_set_mode(struct drm_device *dev, unsigned int session_mode)
 		private->vds_path_enable = 0;
 
 		/* Open RPO */
-		mtk_drm_helper_set_opt_by_name(private->helper_opt,
-			"MTK_DRM_OPT_RPO", 1);
-		helper_opt =
-			mtk_drm_helper_name_to_opt(private->helper_opt,
-				"MTK_DRM_OPT_RPO");
-		mtk_update_layering_opt_by_disp_opt(helper_opt, 1);
-		mtk_set_layering_opt(LYE_OPT_RPO, 1);
+		if (private->data->mmsys_id != MMSYS_MT6789) {
+			mtk_drm_helper_set_opt_by_name(private->helper_opt,
+				"MTK_DRM_OPT_RPO", 1);
+			helper_opt =
+				mtk_drm_helper_name_to_opt(private->helper_opt,
+					"MTK_DRM_OPT_RPO");
+			mtk_update_layering_opt_by_disp_opt(helper_opt, 1);
+			mtk_set_layering_opt(LYE_OPT_RPO, 1);
+		}
 
 		/* OVL0_2l switch back to main path */
 		DDPMSG("Switch vds: crtc2 vds set ddp mode to DL\n");

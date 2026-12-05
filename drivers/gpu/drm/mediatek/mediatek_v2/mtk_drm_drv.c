@@ -12897,7 +12897,8 @@ static int mtk_drm_probe(struct platform_device *pdev)
 		DDPFUNC("is tablet!\n");
 	}
 	init_secure_static_path_switch(dev, private);
-	if (private->secure_static_path_switch == true)
+	if (private->secure_static_path_switch == true ||
+	    private->data->mmsys_id == MMSYS_MT6789)
 		mtk_drm_helper_set_opt_by_name(private->helper_opt, "MTK_DRM_OPT_RPO", 0);
 
 	if (private->data->mmsys_id == MMSYS_MT6897 ||
