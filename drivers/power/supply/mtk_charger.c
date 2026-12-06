@@ -640,6 +640,16 @@ static void mtk_charger_parse_dt(struct mtk_charger *info,
 			if (of_device_is_available(alg_np))
 				info->fast_charging_indicator |= PDC_ID;
 			of_node_put(alg_np);
+			alg_np = of_find_compatible_node(NULL, NULL,
+						"mediatek,charger,pe2");
+			if (of_device_is_available(alg_np))
+				info->fast_charging_indicator |= PE2_ID;
+			of_node_put(alg_np);
+			alg_np = of_find_compatible_node(NULL, NULL,
+						"mediatek,charger,pe");
+			if (of_device_is_available(alg_np))
+				info->fast_charging_indicator |= PE_ID;
+			of_node_put(alg_np);
 		}
 		chr_info("use DT fast_charging_indicator:%u\n",
 			 info->fast_charging_indicator);
@@ -1238,9 +1248,16 @@ static ssize_t fast_chg_indicator_store(struct device *dev, struct device_attrib
 	struct mtk_charger *pinfo = dev->driver_data;
 	unsigned int temp;
 
-	if (kstrtouint(buf, 10, &temp) == 0)
-		pinfo->fast_charging_indicator = temp;
-	else
+	if (kstrtouint(buf, 10, &temp) == 0) {
+		/*
+		 * Some init scripts write boolean "1" from
+		 * persist.vendor.mediatek.fast_charging.support; don't clobber
+		 * a DT-derived multi-algorithm bitmask (e.g. PE5|PDC|PE2|PE).
+		 */
+		if (!(temp == 1 && pinfo->enable_fast_charging_indicator &&
+		      pinfo->fast_charging_indicator > 1))
+			pinfo->fast_charging_indicator = temp;
+	} else
 		chr_err("%s: format error!\n", __func__);
 
 	if ((pinfo->fast_charging_indicator > 0) &&
