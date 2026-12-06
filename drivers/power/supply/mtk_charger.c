@@ -621,12 +621,28 @@ static void mtk_charger_parse_dt(struct mtk_charger *info,
 			of_property_read_bool(np, "enable_fast_charging_indicator")
 			|| of_property_read_bool(np, "enable-fast-charging-indicator");
 
-	if (of_property_read_u32(np, "fast_charging_indicator", &val) >= 0)
+	if (of_property_read_u32(np, "fast_charging_indicator", &val) >= 0 ||
+	    of_property_read_u32(np, "fast-charging-indicator", &val) >= 0)
 		info->fast_charging_indicator = val;
 	else {
-		chr_err("use default fast_charging_indicator:%d\n",
-			DEFAULT_ALG);
+		struct device_node *alg_np;
+
 		info->fast_charging_indicator = DEFAULT_ALG;
+		/* Legacy DTs enable the indicator without an algorithm bitmask. */
+		if (info->enable_fast_charging_indicator) {
+			alg_np = of_find_compatible_node(NULL, NULL,
+						"mediatek,charger,pe5");
+			if (of_device_is_available(alg_np))
+				info->fast_charging_indicator |= PE5_ID;
+			of_node_put(alg_np);
+			alg_np = of_find_compatible_node(NULL, NULL,
+						"mediatek,charger,pd");
+			if (of_device_is_available(alg_np))
+				info->fast_charging_indicator |= PDC_ID;
+			of_node_put(alg_np);
+		}
+		chr_info("use DT fast_charging_indicator:%u\n",
+			 info->fast_charging_indicator);
 	}
 
 	if (of_property_read_u32(np, "wireless_factory_max_current", &val) >= 0) {
@@ -2904,11 +2920,15 @@ static bool charger_init_algo(struct mtk_charger *info)
 	}
 
 	if (info->fast_charging_indicator & PE5_ID) {
-		alg = get_chg_alg_by_name("pe5");
+		/* Enabled algorithms may be loaded later from vendor_dlkm. */
+		alg = info->alg[idx];
+		if (!alg)
+			alg = get_chg_alg_by_name("pe5");
 		info->alg[idx] = alg;
-		if (alg == NULL)
+		if (alg == NULL) {
 			chr_err("get pe5 fail\n");
-		else {
+			return false;
+		} else if (alg->alg_id == 0) {
 			chr_err("get pe5 success\n");
 			alg->config = info->config;
 			alg->alg_id = PE5_ID;
@@ -2945,11 +2965,14 @@ static bool charger_init_algo(struct mtk_charger *info)
 	}
 
 	if (info->fast_charging_indicator & PDC_ID) {
-		alg = get_chg_alg_by_name("pd");
+		alg = info->alg[idx];
+		if (!alg)
+			alg = get_chg_alg_by_name("pd");
 		info->alg[idx] = alg;
-		if (alg == NULL)
+		if (alg == NULL) {
 			chr_err("get pd fail\n");
-		else {
+			return false;
+		} else if (alg->alg_id == 0) {
 			chr_err("get pd success\n");
 			alg->config = info->config;
 			alg->alg_id = PDC_ID;
@@ -5307,6 +5330,8 @@ static void charger_status_check(struct mtk_charger *info)
 
 
 	chg_psy = power_supply_get_by_name("primary_chg");
+	if (IS_ERR_OR_NULL(chg_psy))
+		chg_psy = power_supply_get_by_name("charger");
 
 	if (IS_ERR_OR_NULL(chg_psy)) {
 		chr_err("%s Couldn't get chg_psy\n", __func__);
@@ -6396,6 +6421,8 @@ static void mtk_charger_external_power_changed(struct power_supply *psy)
 		pr_notice("%s Couldn't get chg_psy\n", __func__);
 
 		chg_psy = power_supply_get_by_name("primary_chg");
+	if (IS_ERR_OR_NULL(chg_psy))
+		chg_psy = power_supply_get_by_name("charger");
 
 		info->chg_psy = chg_psy;
 	} else {

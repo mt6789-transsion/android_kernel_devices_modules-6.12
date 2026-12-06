@@ -1192,6 +1192,7 @@ void fgr_dod_init(struct mtk_battery *gm)
 	int init_swocv = get_ptim_vbat(gm);
 	int con0_soc = gauge_get_int_property(gm, GAUGE_PROP_CON0_SOC);
 	int con0_uisoc = gauge_get_int_property(gm, GAUGE_PROP_RTC_UI_SOC);
+	int ocv_soc;
 
 	struct mtk_battery_algo *algo;
 	struct fuel_gauge_custom_data *pdata;
@@ -1202,9 +1203,12 @@ void fgr_dod_init(struct mtk_battery *gm)
 	algo->rtc_ui_soc = UNIT_TRANS_100 * con0_uisoc;
 	init_swocv = gauge_get_int_property(gm, GAUGE_PROP_PTIM_BATTERY_VOLTAGE)
 		* 10;
+	ocv_soc = OCV_to_SOC_c(gm, init_swocv);
 
-	if (algo->rtc_ui_soc == 0 || con0_soc == 0) {
-		algo->rtc_ui_soc = OCV_to_SOC_c(gm, init_swocv);
+	if (algo->rtc_ui_soc == 0 || con0_soc == 0 ||
+	    abs(ocv_soc - UNIT_TRANS_100 * con0_soc) > 2000 ||
+	    abs(ocv_soc - algo->rtc_ui_soc) > 2500) {
+		algo->rtc_ui_soc = ocv_soc;
 		algo->fg_c_d0_soc = algo->rtc_ui_soc;
 
 		if (algo->rtc_ui_soc < 0) {
