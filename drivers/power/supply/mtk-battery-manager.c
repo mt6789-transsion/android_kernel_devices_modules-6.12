@@ -1443,6 +1443,27 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
 		ret |= power_supply_get_property(chg_psy,
 			POWER_SUPPLY_PROP_ENERGY_EMPTY, &vbat0);
 
+		/*
+		 * mtk-master-charger does not expose STATUS or USB_TYPE on
+		 * setups where the switching charger (e.g. sc8950) registers
+		 * as "charger". Fall back to "charger" so EOC (FULL) and
+		 * charger-in events reach the fuel gauge algorithm.
+		 */
+		if (status.intval == POWER_SUPPLY_STATUS_UNKNOWN) {
+			struct power_supply *sw_psy =
+				power_supply_get_by_name("charger");
+
+			if (!IS_ERR_OR_NULL(sw_psy)) {
+				power_supply_get_property(sw_psy,
+					POWER_SUPPLY_PROP_STATUS, &status);
+				if (!online.intval)
+					power_supply_get_property(sw_psy,
+						POWER_SUPPLY_PROP_ONLINE,
+						&online);
+				power_supply_put(sw_psy);
+			}
+		}
+
 		if (ret < 0)
 			pr_debug("%s ret: %d\n", __func__, ret);
 
@@ -1490,6 +1511,16 @@ static void mtk_battery_external_power_changed(struct power_supply *psy)
 		/* check charger type */
 		ret = power_supply_get_property(chg_psy,
 			POWER_SUPPLY_PROP_USB_TYPE, &prop_type);
+		if (ret < 0 || prop_type.intval == POWER_SUPPLY_USB_TYPE_UNKNOWN) {
+			struct power_supply *sw_psy =
+				power_supply_get_by_name("charger");
+
+			if (!IS_ERR_OR_NULL(sw_psy)) {
+				power_supply_get_property(sw_psy,
+					POWER_SUPPLY_PROP_USB_TYPE, &prop_type);
+				power_supply_put(sw_psy);
+			}
+		}
 
 		/* plug in out */
 		cur_chr_type = prop_type.intval;

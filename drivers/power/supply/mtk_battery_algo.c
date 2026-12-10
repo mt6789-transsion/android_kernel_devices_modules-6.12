@@ -1398,6 +1398,23 @@ void fgr_int_end_flow(struct mtk_battery *gm, unsigned int intr_no)
 		gauge_get_property_control(gm, GAUGE_PROP_BATTERY_VOLTAGE,
 			&vbat, 0);
 
+	/*
+	 * During CV taper near full voltage (vbat >= 4400 mV with low positive
+	 * charging current <= 300 mA), smoothly step ui_soc toward 100% so the
+	 * gauge does not stall below 100% if coulomb integration lagged.
+	 */
+	if (vbat >= 4400 && algo->ui_soc < 10000) {
+		int ibat_now = 0;
+
+		if (gauge_get_property_control(gm, GAUGE_PROP_BATTERY_CURRENT,
+			&ibat_now, 0) == 0 && ibat_now > 0 && ibat_now <= 3000) {
+			algo->ui_soc = min(algo->ui_soc + 100, 10000);
+			if (algo->soc < algo->ui_soc)
+				algo->soc = algo->ui_soc;
+			algo->prev_car_bat0 = algo->car;
+		}
+	}
+
 	curr_temp = force_get_tbat(gm, true);
 
 	set_kernel_soc(gm, algo->soc);
@@ -1495,11 +1512,16 @@ void fgr_bat_int2_h_handler(struct mtk_battery *gm)
 		algo->ui_soc, algo->ht_gap, ui_gap_ht,
 		_car, algo->prev_car_bat0, delta_car_bat0);
 
-	if (ui_gap_ht > 100)
+	if (ui_gap_ht > 100) {
 		ui_gap_ht = 100;
-
-	if (ui_gap_ht > 0)
+		/*
+		 * Preserve excess coulomb during high-current fast charging
+		 * instead of discarding it by jumping prev_car_bat0 to _car.
+		 */
+		algo->prev_car_bat0 += algo->ht_gap;
+	} else if (ui_gap_ht > 0) {
 		algo->prev_car_bat0 = _car;
+	}
 
 	if (algo->ui_soc >= 10000)
 		algo->ui_soc = 10000;
@@ -1729,6 +1751,17 @@ void do_fg_algo(struct mtk_battery *gm, unsigned int intr_num)
 	case FG_INTR_VBAT2_L:
 		fgr_vbat2_l_int_handler(gm);
 		fgr_int_end_flow(gm, FG_INTR_VBAT2_L);
+		break;
+	case FG_INTR_CHR_FULL:
+		gm->algo.soc = 10000;
+		gm->algo.ui_soc = 10000;
+		gm->algo.fg_c_dod = 0;
+		gm->algo.fg_c_d0_dod = 0;
+		gm->algo.prev_car_bat0 =
+			gauge_get_int_property(gm, GAUGE_PROP_COULOMB);
+		fgr_update_uisoc_ht(gm);
+		fgr_update_uisoc_lt(gm);
+		fgr_int_end_flow(gm, FG_INTR_CHR_FULL);
 		break;
 	}
 	bm_debug(gm, "[%s] intr_num=0x%x\n", __func__, intr_num);
