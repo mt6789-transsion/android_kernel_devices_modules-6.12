@@ -43,8 +43,8 @@
 #define HL7138_REG_CTRL2		0x14
 #define HL7138_REG_CTRL3		0x15
 #define HL7138_REG_TRACK_OV_UV		0x16
-#define HL7138_REG_DPDM_CFG0		0x20
-#define HL7138_REG_DPDM_CFG1		0x21
+#define HL7138_REG_DPDM_CFG0		0x19
+#define HL7138_REG_DPDM_CFG1		0x1a
 #define HL7138_REG_ADC_CTRL0		0x40
 #define HL7138_REG_ADC_CTRL1		0x41
 #define HL7138_REG_ADC_VBUS		0x42
@@ -129,6 +129,8 @@ struct hl7138_chip {
 	struct device *dev;
 	struct i2c_client *client;
 	struct mutex io_lock;
+	struct mutex i2c_lock;
+	struct mutex rfc_lock;
 	struct mutex adc_lock;
 	struct mutex stat_lock;
 	struct mutex notify_lock;
@@ -145,6 +147,7 @@ struct hl7138_chip {
 	u8 type;
 	int chip_id;
 	bool force_adc_en;
+	u32 rfc_control_type;
 	bool stop_thread;
 	u8 sf_regs[5];
 };
@@ -180,12 +183,12 @@ static const u8 hl7138_reg_sf[5] = {
 };
 
 static const u32 hl7138_adc_accuracy_tbl[HL7138_ADC_MAX] = {
-	150000,	/* Vbus */
+	35000,	/* Vbus */
 	150000,	/* Ibus */
-	35000,	/* Vbat */
-	150000,	/* Ibat */
-	4,	/* VTS */
-	35000,	/* Vout */
+	20000,	/* Vbat */
+	200000,	/* Ibat */
+	35000,	/* VTS */
+	20000,	/* Vout */
 	4,	/* TDie */
 };
 
@@ -204,7 +207,7 @@ static const char *const hl7138_adc_name[HL7138_ADC_MAX] = {
 };
 
 static const char *const hl7138_type_name[] = {
-	"standalone", "slave", "master", "unknown",
+	"standalone", "standalone", "slave", "master",
 };
 
 /* I2C helpers with retry + wakeup guard */
@@ -214,12 +217,14 @@ static int __hl7138_i2c_read_block(struct hl7138_chip *chip, u8 reg, u8 len, u8 
 
 	for (i = 0; i < 5; i++) {
 		pm_stay_awake(chip->dev);
-		mutex_lock(&chip->io_lock);
+		mutex_lock(&chip->i2c_lock);
 		ret = i2c_smbus_read_i2c_block_data(chip->client, reg, len, data);
-		mutex_unlock(&chip->io_lock);
+		mutex_unlock(&chip->i2c_lock);
 		pm_relax(chip->dev);
-		if (ret >= 0)
+		if (ret == len)
 			return 0;
+		if (ret >= 0)
+			ret = -EIO;
 		usleep_range(10, 15);
 	}
 	dev_err(chip->dev, "%s I2CR[0x%02X] fail\n", "__hl7138_i2c_read8", reg);
@@ -232,9 +237,9 @@ static int __hl7138_i2c_write_block(struct hl7138_chip *chip, u8 reg, u8 len, co
 
 	for (i = 0; i < 5; i++) {
 		pm_stay_awake(chip->dev);
-		mutex_lock(&chip->io_lock);
+		mutex_lock(&chip->i2c_lock);
 		ret = i2c_smbus_write_i2c_block_data(chip->client, reg, len, data);
-		mutex_unlock(&chip->io_lock);
+		mutex_unlock(&chip->i2c_lock);
 		pm_relax(chip->dev);
 		if (ret >= 0)
 			return 0;
@@ -247,12 +252,22 @@ static int __hl7138_i2c_write_block(struct hl7138_chip *chip, u8 reg, u8 len, co
 
 static int hl7138_i2c_read8(struct hl7138_chip *chip, u8 reg, u8 *val)
 {
-	return __hl7138_i2c_read_block(chip, reg, 1, val);
+	int ret;
+
+	mutex_lock(&chip->io_lock);
+	ret = __hl7138_i2c_read_block(chip, reg, 1, val);
+	mutex_unlock(&chip->io_lock);
+	return ret;
 }
 
 static int hl7138_i2c_write8(struct hl7138_chip *chip, u8 reg, u8 val)
 {
-	return __hl7138_i2c_write_block(chip, reg, 1, &val);
+	int ret;
+
+	mutex_lock(&chip->io_lock);
+	ret = __hl7138_i2c_write_block(chip, reg, 1, &val);
+	mutex_unlock(&chip->io_lock);
+	return ret;
 }
 
 static int hl7138_update_bits(struct hl7138_chip *chip, u8 reg, u8 mask, u8 val)
@@ -260,11 +275,15 @@ static int hl7138_update_bits(struct hl7138_chip *chip, u8 reg, u8 mask, u8 val)
 	u8 tmp = 0;
 	int ret;
 
-	ret = hl7138_i2c_read8(chip, reg, &tmp);
+	mutex_lock(&chip->io_lock);
+	ret = __hl7138_i2c_read_block(chip, reg, 1, &tmp);
 	if (ret < 0)
-		return ret;
+		goto out;
 	tmp = (tmp & ~mask) | (val & mask);
-	return hl7138_i2c_write8(chip, reg, tmp);
+	ret = __hl7138_i2c_write_block(chip, reg, 1, &tmp);
+out:
+	mutex_unlock(&chip->io_lock);
+	return ret;
 }
 
 static int hl7138_set_bits(struct hl7138_chip *chip, u8 reg, u8 mask)
@@ -544,7 +563,7 @@ struct hl7138_irq_map {
 static const struct hl7138_irq_map hl7138_irq_map_tbl[] = {
 	{ "state_chg_sts",  hl7138_state_chg_sts_irq_handler,  0, 0x80 },
 	{ "reg_sts",        hl7138_reg_sts_irq_handler,        0, 0x40 },
-	{ "ts_temp_sts",    hl7138_ts_temp_sts_irq_handler,    0, 0x20 },
+	{ "ts_temp_sts",    hl7138_ts_temp_sts_irq_handler,    1, 0x02 },
 	{ "v_not_ok_sts",   hl7138_v_not_ok_sts_irq_handler,   0, 0x10 },
 	{ "vin_ovp_sts",    hl7138_vin_ovp_sts_irq_handler,    3, 0x80 },
 	{ "vin_uvlo_sts",   hl7138_vin_uvlo_sts_irq_handler,   3, 0x40 },
@@ -561,9 +580,9 @@ static const struct hl7138_irq_map hl7138_irq_map_tbl[] = {
 	{ "short_sts",      hl7138_short_sts_irq_handler,      0, 0x04 },
 	{ "fet_short_sts",  hl7138_fet_short_sts_irq_handler,  4, 0x10 },
 	{ "cfly_short_sts", hl7138_cfly_short_sts_irq_handler, 4, 0x08 },
-	{ "wdog_sts",       hl7138_wdog_sts_irq_handler,       0, 0x02 },
+	{ "wdog_sts",       hl7138_wdog_sts_irq_handler,       2, 0x02 },
 	{ "dev_mode_sts",   hl7138_dev_mode_sts_irq_handler,   4, 0x04 },
-	{ "thsd_sts",       hl7138_thsd_sts_irq_handler,       4, 0x02 },
+	{ "thsd_sts",       hl7138_thsd_sts_irq_handler,       4, 0x01 },
 };
 
 static int __hl7138_update_status(struct hl7138_chip *chip)
@@ -573,8 +592,10 @@ static int __hl7138_update_status(struct hl7138_chip *chip)
 	mutex_lock(&chip->stat_lock);
 	for (i = 0; i < ARRAY_SIZE(hl7138_reg_sf); i++) {
 		ret = hl7138_i2c_read8(chip, hl7138_reg_sf[i], &chip->sf_regs[i]);
-		if (ret < 0)
-			break;
+		if (ret < 0) {
+			mutex_unlock(&chip->stat_lock);
+			return ret;
+		}
 	}
 	for (i = 0; i < ARRAY_SIZE(hl7138_irq_map_tbl); i++) {
 		const struct hl7138_irq_map *m = &hl7138_irq_map_tbl[i];
@@ -619,19 +640,23 @@ static int hl7138_notify_task_threadfn(void *data)
 		mutex_unlock(&chip->notify_lock);
 
 		if (notify & BIT(HL7138_NOTIFY_IBUSUCPF))
-			charger_dev_notify(chip->chg_dev, 9);
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_IBUSUCP_FALL);
 		if (notify & BIT(HL7138_NOTIFY_VBUSOVPALM))
-			charger_dev_notify(chip->chg_dev, 8);
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_VBUSOVP_ALARM);
 		if (notify & BIT(HL7138_NOTIFY_VBATOVPALM))
-			charger_dev_notify(chip->chg_dev, 0);
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_VBATOVP_ALARM);
 		if (notify & BIT(HL7138_NOTIFY_IBUSOCP))
-			charger_dev_notify(chip->chg_dev, 7);
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_IBUSOCP);
 		if (notify & BIT(HL7138_NOTIFY_VBUSOVP))
-			charger_dev_notify(chip->chg_dev, 1);
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_VBUS_OVP);
 		if (notify & BIT(HL7138_NOTIFY_IBATOCP))
-			charger_dev_notify(chip->chg_dev, 10);
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_IBATOCP);
 		if (notify & BIT(HL7138_NOTIFY_VBATOVP))
-			charger_dev_notify(chip->chg_dev, 11);
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_BAT_OVP);
+		if (notify & BIT(HL7138_NOTIFY_VOUTOVP))
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_VOUTOVP);
+		if (notify & BIT(HL7138_NOTIFY_VDROVP))
+			charger_dev_notify(chip->chg_dev, CHARGER_DEV_NOTIFY_VDROVP);
 
 		pm_relax(chip->dev);
 	}
@@ -835,11 +860,15 @@ static int hl7138_get_adc(struct charger_device *chg_dev, enum adc_channel chan,
 
 	mutex_lock(&chip->adc_lock);
 	if (!chip->force_adc_en) {
-		hl7138_set_bits(chip, HL7138_REG_ADC_CTRL0, HL7138_ADC_EN_MASK);
+		ret = hl7138_set_bits(chip, HL7138_REG_ADC_CTRL0, HL7138_ADC_EN_MASK);
+		if (ret < 0)
+			goto out;
 		usleep_range(25000, 30000);
 	}
 
+	mutex_lock(&chip->io_lock);
 	ret = __hl7138_i2c_read_block(chip, hl7138_adc_reg[idx], 2, buf);
+	mutex_unlock(&chip->io_lock);
 	if (ret < 0) {
 		dev_err(chip->dev, "%s %s fail(%d)\n", "__hl7138_get_adc",
 			hl7138_adc_name[idx], ret);
@@ -862,8 +891,10 @@ static int hl7138_get_adc(struct charger_device *chg_dev, enum adc_channel chan,
 		val = raw * 2200;
 		break;
 	case HL7138_ADC_VTS:
-	case HL7138_ADC_TDIE:
 		val = 25;
+		break;
+	case HL7138_ADC_TDIE:
+		val = buf[0];
 		break;
 	default:
 		ret = -ENOTSUPP;
@@ -901,58 +932,106 @@ static int hl7138_get_adc_accuracy(struct charger_device *chg_dev,
 static int hl7138_rfc_reset(struct charger_device *chg_dev)
 {
 	struct hl7138_chip *chip = charger_dev_get_drvdata(chg_dev);
-	u8 val = 0;
+	int ret = 0, err;
 
-	hl7138_i2c_read8(chip, HL7138_REG_DPDM_CFG0, &val);
-	dev_info(chip->dev, "%s DPDM_CFG 0 = %d\n", __func__, val);
-	hl7138_i2c_write8(chip, HL7138_REG_DPDM_CFG0, 0x00);
-	hl7138_i2c_read8(chip, HL7138_REG_DPDM_CFG1, &val);
-	dev_info(chip->dev, "%s DPDM_CFG 1 = %d\n", __func__, val);
-	return 0;
+	mutex_lock(&chip->rfc_lock);
+	err = hl7138_i2c_write8(chip, HL7138_REG_DPDM_CFG0, 0x00);
+	if (err < 0 && !ret)
+		ret = err;
+	err = hl7138_i2c_write8(chip, HL7138_REG_DPDM_CFG1, 0x00);
+	if (err < 0 && !ret)
+		ret = err;
+	mutex_unlock(&chip->rfc_lock);
+	return ret;
 }
 
-#if 0
 static int hl7138_set_dp_dm(struct charger_device *chg_dev,
 			    enum dpdm_ctrl_status dp, enum dpdm_ctrl_status dm,
 			    bool en)
 {
 	struct hl7138_chip *chip = charger_dev_get_drvdata(chg_dev);
-	u8 val = ((u8)dp << 4) | ((u8)dm & 0x0f);
+	static const struct { u8 reg, mask, val; } prepare[] = {
+		{ HL7138_REG_DPDM_CFG0, 0x01, 0 },
+		{ HL7138_REG_DPDM_CFG1, 0xc0, 0xc0 },
+		{ HL7138_REG_TRACK_OV_UV, 0x38, 0x38 },
+		{ HL7138_REG_TRACK_OV_UV, 0x07, 0x07 },
+		{ HL7138_REG_DPDM_CFG0, 0x80, 0x80 },
+		{ HL7138_REG_DPDM_CFG1, 0x20, 0x20 },
+	};
+	int i, ret;
 
-	return hl7138_i2c_write8(chip, HL7138_REG_DPDM_CFG0, val);
+	if ((unsigned int)dp > DPDM_3P3V || (unsigned int)dm > DPDM_3P3V)
+		return -EINVAL;
+	if (dp == DPDM_HIZ && dm == DPDM_HIZ)
+		return hl7138_rfc_reset(chg_dev);
+
+	mutex_lock(&chip->rfc_lock);
+	if (en) {
+		for (i = 0; i < ARRAY_SIZE(prepare); i++) {
+			ret = hl7138_update_bits(chip, prepare[i].reg,
+						  prepare[i].mask, prepare[i].val);
+			if (ret < 0)
+				goto out;
+		}
+	}
+	if (chip->rfc_control_type == 3) {
+		ret = hl7138_i2c_write8(chip, HL7138_REG_DPDM_CFG1, 0x20);
+		if (ret < 0)
+			goto out;
+	}
+	if (dp == DPDM_3P3V) {
+		ret = hl7138_set_bits(chip, HL7138_REG_DPDM_CFG0, BIT(1));
+		if (ret < 0)
+			goto out;
+	}
+	ret = hl7138_update_bits(chip, HL7138_REG_DPDM_CFG0, 0x60, dp << 5);
+	if (ret < 0)
+		goto out;
+	ret = hl7138_update_bits(chip, HL7138_REG_DPDM_CFG0, 0x18, dm << 3);
+out:
+	mutex_unlock(&chip->rfc_lock);
+	return ret;
 }
-#endif
 
 static int hl7138_get_dp_dm(struct charger_device *chg_dev, bool en)
 {
 	struct hl7138_chip *chip = charger_dev_get_drvdata(chg_dev);
 	u8 val = 0;
+	int ret;
 
-	hl7138_i2c_read8(chip, HL7138_REG_DPDM_CFG0, &val);
-	return val;
+	ret = hl7138_i2c_read8(chip, HL7138_REG_DPDM_CFG1, &val);
+	if (ret < 0)
+		return ret;
+	return !!(val & (en ? BIT(1) : BIT(0)));
 }
 
 static int hl7138_i2c_trans(struct charger_device *chg_dev, bool en)
 {
 	struct hl7138_chip *chip = charger_dev_get_drvdata(chg_dev);
+	u8 val = en && chip->rfc_control_type != 3 ? 0xfe : 0xfa;
+	int ret;
 
-	return hl7138_update_bits(chip, HL7138_REG_CTRL3, BIT(6), en ? BIT(6) : 0);
+	/* The RFC caller must pair every true call with false, even on error. */
+	if (en)
+		mutex_lock(&chip->io_lock);
+	ret = __hl7138_i2c_write_block(chip, HL7138_REG_DPDM_CFG0, 1, &val);
+	udelay(100);
+	if (!en)
+		mutex_unlock(&chip->io_lock);
+	return ret;
 }
 
 static int hl7138_adc_init(struct charger_device *chg_dev, bool en)
 {
-	struct hl7138_chip *chip = charger_dev_get_drvdata(chg_dev);
-
-	chip->force_adc_en = en;
-	return hl7138_update_bits(chip, HL7138_REG_ADC_CTRL0,
-				  HL7138_ADC_EN_MASK, en ? HL7138_ADC_EN_MASK : 0);
+	/* Stock RFC operation; ADC acquisition is handled by get_adc. */
+	return 0;
 }
 
 static int hl7138_reset_ucp(struct charger_device *chg_dev)
 {
 	struct hl7138_chip *chip = charger_dev_get_drvdata(chg_dev);
 
-	return hl7138_clr_bits(chip, HL7138_REG_CTRL1, BIT(0));
+	return hl7138_clr_bits(chip, HL7138_REG_CTRL1, 0xc0);
 }
 
 static const struct charger_ops hl7138_chg_ops = {
@@ -969,6 +1048,15 @@ static const struct charger_ops hl7138_chg_ops = {
 	.init_chip = hl7138_init_chip,
 	.get_adc = hl7138_get_adc,
 	.get_adc_accuracy = hl7138_get_adc_accuracy,
+};
+
+static const struct charger_rfc_ops hl7138_rfc_ops = {
+	.soft_reset = hl7138_rfc_reset,
+	.set_rfc_dp_dm = hl7138_set_dp_dm,
+	.get_rfc_dp_dm = hl7138_get_dp_dm,
+	.i2c_trans = hl7138_i2c_trans,
+	.init_adc = hl7138_adc_init,
+	.reset_ucp = hl7138_reset_ucp,
 };
 
 /* Sysfs debug interface */
@@ -1004,6 +1092,7 @@ static int hl7138_parse_dt(struct hl7138_chip *chip)
 {
 	struct device_node *np = chip->dev->of_node;
 	struct device_node *child;
+	struct device_node *usb_control;
 	struct hl7138_desc *desc;
 	int i;
 
@@ -1012,6 +1101,11 @@ static int hl7138_parse_dt(struct hl7138_chip *chip)
 		return -ENOMEM;
 	*desc = hl7138_desc_defval;
 	chip->desc = desc;
+	usb_control = of_find_compatible_node(NULL, NULL, "transsion, usb_control");
+	if (usb_control)
+		of_property_read_u32(usb_control, "rfc_control_type",
+				     &chip->rfc_control_type);
+	of_node_put(usb_control);
 
 	if (!np)
 		return 0;
@@ -1025,8 +1119,8 @@ static int hl7138_parse_dt(struct hl7138_chip *chip)
 	for (i = 0; i < ARRAY_SIZE(hl7138_dtprops_bool); i++) {
 		const struct hl7138_dtprop_bool *p = &hl7138_dtprops_bool[i];
 
-		if (of_property_read_bool(child, p->name))
-			*(bool *)((u8 *)desc + p->offset) = true;
+		*(bool *)((u8 *)desc + p->offset) =
+			of_property_read_bool(child, p->name);
 	}
 
 	for (i = 0; i < ARRAY_SIZE(hl7138_dtprops_u32); i++) {
@@ -1036,10 +1130,12 @@ static int hl7138_parse_dt(struct hl7138_chip *chip)
 		if (of_property_read_u32(child, p->name, &val) == 0)
 			*(u32 *)((u8 *)desc + p->offset) = val;
 	}
+	if (child != np)
+		of_node_put(child);
 
-	chip->irq_gpio = devm_gpiod_get(chip->dev, "hl7138,intr", GPIOD_IN);
+	chip->irq_gpio = devm_gpiod_get_optional(chip->dev, "hl7138,intr", GPIOD_IN);
 	if (IS_ERR(chip->irq_gpio))
-		chip->irq_gpio = NULL;
+		return PTR_ERR(chip->irq_gpio);
 
 	return 0;
 }
@@ -1059,7 +1155,9 @@ static int hl7138_check_devinfo(struct hl7138_chip *chip)
 		return -ENODEV;
 
 	type_reg = i2c_smbus_read_byte_data(chip->client, HL7138_REG_STATUS_B);
-	chip->type = (type_reg >= 0) ? (type_reg & 0x03) : 3;
+	if (type_reg < 0)
+		return type_reg;
+	chip->type = (type_reg >> 1) & 0x03;
 	dev_info(chip->dev, "%s rev(0x%02X), type(%s)\n", __func__,
 		 chip->rev, hl7138_type_name[chip->type & 0x03]);
 	return 0;
@@ -1119,6 +1217,8 @@ static int hl7138_i2c_probe(struct i2c_client *client)
 	i2c_set_clientdata(client, chip);
 
 	mutex_init(&chip->io_lock);
+	mutex_init(&chip->i2c_lock);
+	mutex_init(&chip->rfc_lock);
 	mutex_init(&chip->adc_lock);
 	mutex_init(&chip->stat_lock);
 	mutex_init(&chip->notify_lock);
@@ -1143,6 +1243,7 @@ static int hl7138_i2c_probe(struct i2c_client *client)
 						&chip->chg_prop);
 	if (IS_ERR_OR_NULL(chip->chg_dev))
 		return -EINVAL;
+	charger_device_register_rfc_ops(chip->chg_dev, &hl7138_rfc_ops);
 
 	chip->notify_task = kthread_run(hl7138_notify_task_threadfn, chip,
 					"hl7138_notify");
@@ -1153,8 +1254,11 @@ static int hl7138_i2c_probe(struct i2c_client *client)
 	}
 
 	ret = hl7138_init_irq(chip);
-	if (ret < 0)
-		dev_err(chip->dev, "%s init irq fail(%d)\n", __func__, ret);
+	if (ret < 0) {
+		kthread_stop(chip->notify_task);
+		charger_device_unregister(chip->chg_dev);
+		return dev_err_probe(chip->dev, ret, "failed to initialize fault IRQ\n");
+	}
 
 	device_create_file(chip->dev, &dev_attr_show_reg);
 	device_init_wakeup(chip->dev, true);
@@ -1174,10 +1278,12 @@ static void hl7138_i2c_remove(struct i2c_client *client)
 		return;
 	if (chip->irq > 0)
 		disable_irq(chip->irq);
+	cancel_work_sync(&chip->state_work);
 	if (chip->notify_task && !IS_ERR(chip->notify_task))
 		kthread_stop(chip->notify_task);
 	if (chip->chg_dev)
 		charger_device_unregister(chip->chg_dev);
+	device_remove_file(chip->dev, &dev_attr_show_reg);
 }
 
 static void hl7138_i2c_shutdown(struct i2c_client *client)

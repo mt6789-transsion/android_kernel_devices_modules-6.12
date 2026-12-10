@@ -1262,14 +1262,13 @@ static int sc8950_reset_ta(struct charger_device *chg_dev)
 	return 0;
 }
 
-#if 0
 static int sc8950_set_dp_function(struct charger_device *chg_dev,
 				  enum dpdm_ctrl_status status)
 {
 	struct sc8950_chip *info = charger_dev_get_drvdata(chg_dev);
 
 	if ((unsigned int)status >= ARRAY_SIZE(dpdm_ctrl_name))
-		return 0;
+		return -EINVAL;
 
 	dev_info(info->dev, "sc8950 set dp %s\n", dpdm_ctrl_name[status]);
 	switch (status) {
@@ -1292,7 +1291,7 @@ static int sc8950_set_dm_function(struct charger_device *chg_dev,
 	struct sc8950_chip *info = charger_dev_get_drvdata(chg_dev);
 
 	if ((unsigned int)status >= ARRAY_SIZE(dpdm_ctrl_name))
-		return 0;
+		return -EINVAL;
 
 	dev_info(info->dev, "sc8950 set dm %s\n", dpdm_ctrl_name[status]);
 	switch (status) {
@@ -1308,19 +1307,17 @@ static int sc8950_set_dm_function(struct charger_device *chg_dev,
 		return 0;
 	}
 }
-#endif
 
 static int sc8950_enable_dcp(struct charger_device *chg_dev, bool en)
 {
 	struct sc8950_chip *info = charger_dev_get_drvdata(chg_dev);
+	int ret;
 
 	dev_info(info->dev, "%s\n", __func__);
-	if (en) {
-		sc8950_set_dp(info, 2);
-		return sc8950_set_dm(info, 2);
-	}
-	sc8950_set_dp(info, 0);
-	return sc8950_set_dm(info, 0);
+	ret = sc8950_set_dp(info, en ? 2 : 0);
+	if (ret < 0)
+		return ret;
+	return sc8950_set_dm(info, en ? 2 : 0);
 }
 
 static struct charger_ops sc8950_chg_ops = {
@@ -1359,6 +1356,13 @@ static struct charger_ops sc8950_chg_ops = {
 	.set_pe20_efficiency_table = sc8950_set_pep20_efficiency_table,
 	.dump_registers = sc8950_dump_registers,
 	.enable_hz = sc8950_en_hz,
+};
+
+static const struct charger_rfc_ops sc8950_rfc_ops = {
+	.set_tc30_gpio_enable = sc8950_tc30_gpio_enable,
+	.set_dp = sc8950_set_dp_function,
+	.set_dm = sc8950_set_dm_function,
+	.enable_dcp = sc8950_enable_dcp,
 };
 
 /* OTG Regulator */
@@ -1844,6 +1848,7 @@ static int sc8950_probe(struct i2c_client *client)
 		devm_kfree(info->dev, info);
 		return -EPROBE_DEFER;
 	}
+	charger_device_register_rfc_ops(info->chg_dev, &sc8950_rfc_ops);
 
 	info->irq_wq = create_singlethread_workqueue("sc8950_primary");
 	if (!info->irq_wq)
