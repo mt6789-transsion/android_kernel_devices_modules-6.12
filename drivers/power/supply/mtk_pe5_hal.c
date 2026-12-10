@@ -193,6 +193,8 @@ int pe50_hal_authenticate_ta(struct chg_alg_device *alg,
 
 	for (i = 0; i < hal->support_ta_cnt; i++) {
 		if (!hal->adapters[i])
+			hal->adapters[i] = get_adapter_by_name(hal->support_ta[i]);
+		if (!hal->adapters[i])
 			continue;
 		ret = adapter_dev_authentication(hal->adapters[i], &_data);
 		if (ret < 0 || ret != MTK_ADAPTER_OK) {
@@ -211,6 +213,9 @@ int pe50_hal_authenticate_ta(struct chg_alg_device *alg,
 		data->vta_step = _data.vta_step;
 		data->ita_step = _data.ita_step;
 		data->ita_gap_per_vstep = _data.ita_gap_per_vstep;
+		adapter_dev_get_rfc_auth_meta(hal->adapter,
+					      &data->ita_gap_cv_mode,
+					      &data->max_power_duration);
 		PE50_INFO("lmt(%d,%dW),step(%d,%d),cc=%d,cap=%d,status=%d\n",
 			  data->pwr_lmt, data->pdp, data->vta_step,
 			  data->ita_step, data->support_cc,
@@ -252,6 +257,9 @@ int pe50_hal_update_apdo_cap(struct chg_alg_device *alg,
 		data->vta_step = _data.vta_step;
 		data->ita_step = _data.ita_step;
 		data->ita_gap_per_vstep = _data.ita_gap_per_vstep;
+		adapter_dev_get_rfc_auth_meta(hal->adapter,
+					      &data->ita_gap_cv_mode,
+					      &data->max_power_duration);
 		PE50_INFO("lmt(%d,%dW),step(%d,%d),cc=%d,cap=%d,status=%d\n",
 			  data->pwr_lmt, data->pdp, data->vta_step,
 			  data->ita_step, data->support_cc,
@@ -354,21 +362,30 @@ int pe50_hal_init_hardware(struct chg_alg_device *alg, const char **support_ta,
 	data->is_dvchg_exist[PE50_DVCHG_MASTER] = true;
 	if (hal->chgdevs[MTK_CHGTYP_DVCHG_SLAVE])
 		data->is_dvchg_exist[PE50_DVCHG_SLAVE] = true;
-	chg_alg_dev_set_drv_hal_data(alg, hal);
 	hal->dev = info->dev;
-	hal->bat_psy = devm_power_supply_get_by_phandle(hal->dev, "gauge");
-	if (IS_ERR_OR_NULL(hal->bat_psy)) {
-		ret = IS_ERR(hal->bat_psy) ? PTR_ERR(hal->bat_psy) : -ENODEV;
-		PE50_ERR("get bat_psy fail(%d)\n", ret);
-	}
 	hal->bat_manager_psy = power_supply_get_by_name("battery");
 	if (IS_ERR_OR_NULL(hal->bat_manager_psy)) {
 		ret = IS_ERR(hal->bat_manager_psy) ? PTR_ERR(hal->bat_manager_psy) : -ENODEV;
 		PE50_ERR("get bat_manager_psy fail(%d)\n", ret);
+		goto err_free_mem1;
 	}
+	hal->bat_psy = devm_power_supply_get_by_phandle(hal->dev, "gauge");
+	if (IS_ERR_OR_NULL(hal->bat_psy)) {
+		ret = IS_ERR(hal->bat_psy) ? PTR_ERR(hal->bat_psy) : -ENODEV;
+		PE50_ERR("get bat_psy fail(%d)\n", ret);
+		power_supply_put(hal->bat_manager_psy);
+		goto err_free_mem1;
+	}
+	chg_alg_dev_set_drv_hal_data(alg, hal);
 	PE50_INFO("successfully\n");
 	return 0;
 err_free_mem1:
+	for (i = 0; i < MTK_CHGTYP_MAX; i++)
+		if (hal->chgdevs[i])
+			put_device(&hal->chgdevs[i]->dev);
+	for (i = 0; i < hal->support_ta_cnt; i++)
+		if (hal->adapters[i])
+			put_device(&hal->adapters[i]->dev);
 	devm_kfree(info->dev, hal->adapters);
 err_free_mem2:
 	devm_kfree(info->dev, hal);
@@ -465,12 +482,14 @@ int pe50_hal_set_vbatovp_alarm(struct chg_alg_device *alg, enum chg_idx chgidx,
 int pe50_hal_reset_vbatovp_alarm(struct chg_alg_device *alg,
 				 enum chg_idx chgidx)
 {
+	int ret;
 	int chgtyp = to_chgtyp(chgidx);
 	struct pe50_hal *hal = chg_alg_dev_get_drv_hal_data(alg);
 
 	if (chgtyp < 0)
 		return chgtyp;
-	return charger_dev_reset_vbatovp_alarm(hal->chgdevs[chgtyp]);
+	ret = charger_dev_reset_vbatovp_alarm(hal->chgdevs[chgtyp]);
+	return ret == -EOPNOTSUPP ? 0 : ret;
 }
 
 int pe50_hal_set_vbusovp_alarm(struct chg_alg_device *alg, enum chg_idx chgidx,
@@ -488,12 +507,14 @@ int pe50_hal_set_vbusovp_alarm(struct chg_alg_device *alg, enum chg_idx chgidx,
 int pe50_hal_reset_vbusovp_alarm(struct chg_alg_device *alg,
 				 enum chg_idx chgidx)
 {
+	int ret;
 	int chgtyp = to_chgtyp(chgidx);
 	struct pe50_hal *hal = chg_alg_dev_get_drv_hal_data(alg);
 
 	if (chgtyp < 0)
 		return chgtyp;
-	return charger_dev_reset_vbusovp_alarm(hal->chgdevs[chgtyp]);
+	ret = charger_dev_reset_vbusovp_alarm(hal->chgdevs[chgtyp]);
+	return ret == -EOPNOTSUPP ? 0 : ret;
 }
 
 static int pe50_get_tbat(struct pe50_hal *hal)
@@ -790,12 +811,18 @@ int pe50_hal_is_vbuslowerr(struct chg_alg_device *alg, enum chg_idx chgidx,
 int pe50_hal_is_vbushigherr(struct chg_alg_device *alg, enum chg_idx chgidx,
 			   bool *err)
 {
+	int ret;
 	int chgtyp = to_chgtyp(chgidx);
 	struct pe50_hal *hal = chg_alg_dev_get_drv_hal_data(alg);
 
 	if (chgtyp < 0)
 		return chgtyp;
-	return charger_dev_is_vbushigherr(hal->chgdevs[chgtyp], err);
+	ret = charger_dev_is_vbushigherr(hal->chgdevs[chgtyp], err);
+	if (ret == -EOPNOTSUPP) {
+		*err = false;
+		return 0;
+	}
+	return ret;
 }
 
 int pe50_hal_get_adc_accuracy(struct chg_alg_device *alg, enum chg_idx chgidx,

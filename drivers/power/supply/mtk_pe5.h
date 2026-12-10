@@ -112,6 +112,8 @@ struct pe50_ta_auth_data {
 	u32 vta_step;
 	u32 ita_step;
 	u32 ita_gap_per_vstep;
+	u32 ita_gap_cv_mode;
+	u32 max_power_duration;
 };
 
 struct pe50_algo_data {
@@ -200,6 +202,7 @@ struct pe50_algo_desc {
 	u32 start_soc_min;		/* algo start soc low bound */
 	u32 start_soc_max;		/* algo start soc upper bound */
 	u32 stop_soc_max;		/* algo stop soc upper bound */
+	u32 start_vbat_max;		/* optional start voltage ceiling, mV */
 	u32 vbat_max_gap;		/* algo vbat upper bound for eoc */
 	u32 idvchg_term;		/* terminated current */
 	u32 idvchg_step;		/* input current step */

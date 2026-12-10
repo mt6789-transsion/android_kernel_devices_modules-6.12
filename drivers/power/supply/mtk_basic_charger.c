@@ -137,6 +137,21 @@ static bool support_fast_charging(struct mtk_charger *info)
 		if (alg == NULL)
 			continue;
 
+		if (!alg->ops && alg->alg_id == PE5_ID) {
+			struct chg_alg_device *fresh = get_chg_alg_by_name("pe5");
+
+			if (fresh && fresh->ops) {
+				info->alg[i] = fresh;
+				alg = fresh;
+				if (alg->alg_id == 0) {
+					alg->config = info->config;
+					alg->alg_id = PE5_ID;
+					chg_alg_init_algo(alg);
+					register_chg_alg_notifier(alg, &info->chg_alg_nb);
+				}
+			}
+		}
+
 		if (info->enable_fast_charging_indicator &&
 		    ((alg->alg_id & info->fast_charging_indicator) == 0))
 			continue;
@@ -284,7 +299,8 @@ static bool select_charging_current_limit(struct mtk_charger *info,
 		is_basic = true;
 	}
 
-	info->setting.mmi_fcc_limit  =  ((info->mmi.target_fcc < 0) ? 0 : info->mmi.target_fcc);
+	info->setting.mmi_fcc_limit = info->mmi.temp_zones ?
+		max(info->mmi.target_fcc, 0) : -1;
 	if (pdata->thermal_charging_current_limit < 0 ||
 		pdata->thermal_charging_current_limit > info->mmi.min_therm_current_limit)
 		info->setting.mmi_current_limit_dvchg1 = pdata->thermal_charging_current_limit;

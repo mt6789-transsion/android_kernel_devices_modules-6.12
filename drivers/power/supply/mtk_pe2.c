@@ -901,6 +901,7 @@ static int __pe2_run(struct chg_alg_device *alg)
 	int pre_vbus = 0, pre_idx = 0;
 	int tune = 0, pes = 0; /* For log, to know the state of PE+20 */
 	int ret = 0, ret_value = 0;
+	int vchr, uisoc, size, i;
 
 	pe2 = dev_get_drvdata(&alg->dev);
 
