@@ -577,6 +577,30 @@ mtk_pd_charging-y := \
 CFLAGS_drivers/power/supply/mtk_pd.o += -DMTK_BASE=1
 CFLAGS_drivers/power/supply/mtk_pd_hal.o += -DMTK_BASE=1
 
+obj-m += mtk_rfc_adapter.o
+mtk_rfc_adapter-y := drivers/power/supply/mtk_rfc_adapter.o
+
+# Charging algorithms and Transsion RFC adapter.
+obj-m += mtk_pep.o mtk_pep20.o mtk_pep40.o
+mtk_pep-y := drivers/power/supply/mtk_pe.o \
+    drivers/power/supply/mtk_pe_hal.o
+mtk_pep20-y := drivers/power/supply/mtk_pe2.o \
+    drivers/power/supply/mtk_pe2_hal.o
+mtk_pep40-y := drivers/power/supply/mtk_pe4.o \
+    drivers/power/supply/mtk_pe4_hal.o
+CFLAGS_drivers/power/supply/mtk_pe.o += -DMTK_BASE=1
+CFLAGS_drivers/power/supply/mtk_pe_hal.o += -DMTK_BASE=1
+CFLAGS_drivers/power/supply/mtk_pe2.o += -DMTK_BASE=1
+CFLAGS_drivers/power/supply/mtk_pe2_hal.o += -DMTK_BASE=1
+CFLAGS_drivers/power/supply/mtk_pe4.o += -DMTK_BASE=1
+CFLAGS_drivers/power/supply/mtk_pe4_hal.o += -DMTK_BASE=1
+
+obj-m += mtk_pep50.o
+mtk_pep50-y := drivers/power/supply/mtk_pe5.o \
+    drivers/power/supply/mtk_pe5_hal.o
+CFLAGS_drivers/power/supply/mtk_pe5.o += -DMTK_BASE=1
+CFLAGS_drivers/power/supply/mtk_pe5_hal.o += -DMTK_BASE=1
+
 obj-m += mt6358_battery.o
 mt6358_battery-y := \
     drivers/power/supply/mtk_battery.o \
