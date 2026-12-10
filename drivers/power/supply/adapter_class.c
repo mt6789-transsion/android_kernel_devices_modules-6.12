@@ -298,6 +298,7 @@ struct adapter_device *adapter_device_register(const char *name,
 	adapter_dev->dev.release = adapter_device_release;
 	dev_set_name(&adapter_dev->dev, "%s",name);
 	dev_set_drvdata(&adapter_dev->dev, devdata);
+	adapter_dev->driver_data = devdata;
 
 	/* Copy properties */
 	if (props) {
@@ -322,10 +323,88 @@ EXPORT_SYMBOL(adapter_device_register);
  *
  * Unregisters a previously registered via adapter_device_register object.
  */
+struct adapter_rfc_meta_slot {
+	struct adapter_device *dev;
+	u32 ita_gap_cv_mode;
+	u32 max_power_duration;
+};
+
+static DEFINE_SPINLOCK(adapter_rfc_meta_lock);
+static struct adapter_rfc_meta_slot adapter_rfc_meta_table[4];
+
+void adapter_dev_set_rfc_auth_meta(struct adapter_device *dev,
+				   u32 ita_gap_cv_mode,
+				   u32 max_power_duration)
+{
+	unsigned long flags;
+	int i, empty = -1;
+
+	if (!dev)
+		return;
+	spin_lock_irqsave(&adapter_rfc_meta_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(adapter_rfc_meta_table); i++) {
+		if (adapter_rfc_meta_table[i].dev == dev) {
+			adapter_rfc_meta_table[i].ita_gap_cv_mode = ita_gap_cv_mode;
+			adapter_rfc_meta_table[i].max_power_duration = max_power_duration;
+			spin_unlock_irqrestore(&adapter_rfc_meta_lock, flags);
+			return;
+		}
+		if (!adapter_rfc_meta_table[i].dev && empty < 0)
+			empty = i;
+	}
+	if (empty >= 0) {
+		adapter_rfc_meta_table[empty].dev = dev;
+		adapter_rfc_meta_table[empty].ita_gap_cv_mode = ita_gap_cv_mode;
+		adapter_rfc_meta_table[empty].max_power_duration = max_power_duration;
+	}
+	spin_unlock_irqrestore(&adapter_rfc_meta_lock, flags);
+}
+EXPORT_SYMBOL_GPL(adapter_dev_set_rfc_auth_meta);
+
+void adapter_dev_get_rfc_auth_meta(struct adapter_device *dev,
+				   u32 *ita_gap_cv_mode,
+				   u32 *max_power_duration)
+{
+	unsigned long flags;
+	int i;
+
+	if (ita_gap_cv_mode)
+		*ita_gap_cv_mode = 0;
+	if (max_power_duration)
+		*max_power_duration = 0;
+	if (!dev)
+		return;
+	spin_lock_irqsave(&adapter_rfc_meta_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(adapter_rfc_meta_table); i++) {
+		if (adapter_rfc_meta_table[i].dev == dev) {
+			if (ita_gap_cv_mode)
+				*ita_gap_cv_mode = adapter_rfc_meta_table[i].ita_gap_cv_mode;
+			if (max_power_duration)
+				*max_power_duration = adapter_rfc_meta_table[i].max_power_duration;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&adapter_rfc_meta_lock, flags);
+}
+EXPORT_SYMBOL_GPL(adapter_dev_get_rfc_auth_meta);
+
 void adapter_device_unregister(struct adapter_device *adapter_dev)
 {
+	unsigned long flags;
+	int i;
+
 	if (!adapter_dev)
 		return;
+
+	spin_lock_irqsave(&adapter_rfc_meta_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(adapter_rfc_meta_table); i++) {
+		if (adapter_rfc_meta_table[i].dev == adapter_dev) {
+			adapter_rfc_meta_table[i].dev = NULL;
+			adapter_rfc_meta_table[i].ita_gap_cv_mode = 0;
+			adapter_rfc_meta_table[i].max_power_duration = 0;
+		}
+	}
+	spin_unlock_irqrestore(&adapter_rfc_meta_lock, flags);
 
 	mutex_lock(&adapter_dev->ops_lock);
 	adapter_dev->ops = NULL;

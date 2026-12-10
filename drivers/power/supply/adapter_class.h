@@ -177,6 +177,10 @@ extern int unregister_adapter_device_notifier(
 				struct notifier_block *nb);
 extern struct adapter_device *get_adapter_by_name(
 	const char *name);
+extern void adapter_dev_set_rfc_auth_meta(struct adapter_device *dev,
+	u32 ita_gap_cv_mode, u32 max_power_duration);
+extern void adapter_dev_get_rfc_auth_meta(struct adapter_device *dev,
+	u32 *ita_gap_cv_mode, u32 *max_power_duration);
 
 #define to_adapter_device(obj) container_of(obj, struct adapter_device, dev)
 

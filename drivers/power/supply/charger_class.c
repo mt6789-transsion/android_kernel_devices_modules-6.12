@@ -1051,6 +1051,182 @@ int charger_dev_get_dp_dm(struct charger_device *chg_dev, int *val)
 }
 EXPORT_SYMBOL(charger_dev_get_dp_dm);
 
+struct charger_rfc_ops_slot {
+	struct charger_device *dev;
+	const struct charger_rfc_ops *ops;
+};
+
+static DEFINE_SPINLOCK(charger_rfc_ops_lock);
+static struct charger_rfc_ops_slot charger_rfc_ops_table[8];
+
+int charger_device_register_rfc_ops(struct charger_device *dev,
+				    const struct charger_rfc_ops *ops)
+{
+	unsigned long flags;
+	int i, empty = -1;
+
+	if (!dev || !ops)
+		return -EINVAL;
+	spin_lock_irqsave(&charger_rfc_ops_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(charger_rfc_ops_table); i++) {
+		if (charger_rfc_ops_table[i].dev == dev) {
+			charger_rfc_ops_table[i].ops = ops;
+			spin_unlock_irqrestore(&charger_rfc_ops_lock, flags);
+			return 0;
+		}
+		if (!charger_rfc_ops_table[i].dev && empty < 0)
+			empty = i;
+	}
+	if (empty < 0) {
+		spin_unlock_irqrestore(&charger_rfc_ops_lock, flags);
+		return -ENOMEM;
+	}
+	charger_rfc_ops_table[empty].dev = dev;
+	charger_rfc_ops_table[empty].ops = ops;
+	spin_unlock_irqrestore(&charger_rfc_ops_lock, flags);
+	return 0;
+}
+EXPORT_SYMBOL_GPL(charger_device_register_rfc_ops);
+
+void charger_device_unregister_rfc_ops(struct charger_device *dev)
+{
+	unsigned long flags;
+	int i;
+
+	if (!dev)
+		return;
+	spin_lock_irqsave(&charger_rfc_ops_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(charger_rfc_ops_table); i++) {
+		if (charger_rfc_ops_table[i].dev == dev) {
+			charger_rfc_ops_table[i].dev = NULL;
+			charger_rfc_ops_table[i].ops = NULL;
+		}
+	}
+	spin_unlock_irqrestore(&charger_rfc_ops_lock, flags);
+}
+EXPORT_SYMBOL_GPL(charger_device_unregister_rfc_ops);
+
+static const struct charger_rfc_ops *charger_dev_get_rfc_ops(struct charger_device *dev)
+{
+	unsigned long flags;
+	const struct charger_rfc_ops *ops = NULL;
+	int i;
+
+	if (!dev)
+		return NULL;
+	spin_lock_irqsave(&charger_rfc_ops_lock, flags);
+	for (i = 0; i < ARRAY_SIZE(charger_rfc_ops_table); i++) {
+		if (charger_rfc_ops_table[i].dev == dev) {
+			ops = charger_rfc_ops_table[i].ops;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&charger_rfc_ops_lock, flags);
+	return ops;
+}
+
+int charger_dev_set_tc30_gpio_enable(struct charger_device *dev, bool en)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->set_tc30_gpio_enable)
+		return ops->set_tc30_gpio_enable(dev, en);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_set_tc30_gpio_enable);
+
+int charger_dev_set_dp(struct charger_device *dev, enum dpdm_ctrl_status status)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->set_dp)
+		return ops->set_dp(dev, status);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_set_dp);
+
+int charger_dev_set_dm(struct charger_device *dev, enum dpdm_ctrl_status status)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->set_dm)
+		return ops->set_dm(dev, status);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_set_dm);
+
+int charger_dev_enable_dcp(struct charger_device *dev, bool en)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->enable_dcp)
+		return ops->enable_dcp(dev, en);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_enable_dcp);
+
+int charger_dev_soft_reset(struct charger_device *dev)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->soft_reset)
+		return ops->soft_reset(dev);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_soft_reset);
+
+int charger_dev_set_rfc_dp_dm(struct charger_device *dev,
+			   enum dpdm_ctrl_status dp, enum dpdm_ctrl_status dm,
+			   bool en)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->set_rfc_dp_dm)
+		return ops->set_rfc_dp_dm(dev, dp, dm, en);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_set_rfc_dp_dm);
+
+int charger_dev_get_rfc_dp_dm(struct charger_device *dev, bool dp)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->get_rfc_dp_dm)
+		return ops->get_rfc_dp_dm(dev, dp);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_get_rfc_dp_dm);
+
+int charger_dev_i2c_trans(struct charger_device *dev, bool en)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->i2c_trans)
+		return ops->i2c_trans(dev, en);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_i2c_trans);
+
+int charger_dev_init_adc(struct charger_device *dev, bool en)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->init_adc)
+		return ops->init_adc(dev, en);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_init_adc);
+
+int charger_dev_reset_ucp(struct charger_device *dev)
+{
+	const struct charger_rfc_ops *ops = charger_dev_get_rfc_ops(dev);
+
+	if (ops && ops->reset_ucp)
+		return ops->reset_ucp(dev);
+	return -EOPNOTSUPP;
+}
+EXPORT_SYMBOL_GPL(charger_dev_reset_ucp);
+
 static DEVICE_ATTR_RO(name);
 
 static struct attribute *charger_class_attrs[] = {
@@ -1121,6 +1297,7 @@ struct charger_device *charger_device_register(const char *name,
 	chg_dev->dev.release = charger_device_release;
 	dev_set_name(&chg_dev->dev, "%s", name);
 	dev_set_drvdata(&chg_dev->dev, devdata);
+	chg_dev->driver_data = devdata;
 
 	/* Copy properties */
 	if (props) {
@@ -1150,6 +1327,7 @@ void charger_device_unregister(struct charger_device *chg_dev)
 	if (!chg_dev)
 		return;
 
+	charger_device_unregister_rfc_ops(chg_dev);
 	mutex_lock(&chg_dev->ops_lock);
 	chg_dev->ops = NULL;
 	mutex_unlock(&chg_dev->ops_lock);

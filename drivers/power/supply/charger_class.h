@@ -86,6 +86,13 @@ union charger_propval {
 	const char *strval;
 };
 
+enum dpdm_ctrl_status {
+	DPDM_HIZ,
+	DPDM_0V,
+	DPDM_0P6V,
+	DPDM_3P3V,
+};
+
 struct charger_ops {
 	int (*suspend)(struct charger_device *dev, pm_message_t state);
 	int (*resume)(struct charger_device *dev);
@@ -256,6 +263,39 @@ struct charger_ops {
 	/*typec otp mos*/
 	int (*enable_mos_short)(struct charger_device *dev, bool en);
 };
+
+struct charger_rfc_ops {
+	/* Transsion RFC/TC3.0; kept separate from struct charger_ops to preserve KMI CRCs. */
+	int (*set_tc30_gpio_enable)(struct charger_device *dev, bool en);
+	int (*set_dp)(struct charger_device *dev, enum dpdm_ctrl_status status);
+	int (*set_dm)(struct charger_device *dev, enum dpdm_ctrl_status status);
+	int (*enable_dcp)(struct charger_device *dev, bool en);
+	int (*soft_reset)(struct charger_device *dev);
+	int (*set_rfc_dp_dm)(struct charger_device *dev,
+			     enum dpdm_ctrl_status dp, enum dpdm_ctrl_status dm,
+			     bool en);
+	int (*get_rfc_dp_dm)(struct charger_device *dev, bool dp);
+	int (*i2c_trans)(struct charger_device *dev, bool en);
+	int (*init_adc)(struct charger_device *dev, bool en);
+	int (*reset_ucp)(struct charger_device *dev);
+};
+
+int charger_device_register_rfc_ops(struct charger_device *dev,
+				    const struct charger_rfc_ops *ops);
+void charger_device_unregister_rfc_ops(struct charger_device *dev);
+
+int charger_dev_set_tc30_gpio_enable(struct charger_device *dev, bool en);
+int charger_dev_set_dp(struct charger_device *dev, enum dpdm_ctrl_status status);
+int charger_dev_set_dm(struct charger_device *dev, enum dpdm_ctrl_status status);
+int charger_dev_enable_dcp(struct charger_device *dev, bool en);
+int charger_dev_soft_reset(struct charger_device *dev);
+int charger_dev_set_rfc_dp_dm(struct charger_device *dev,
+			   enum dpdm_ctrl_status dp, enum dpdm_ctrl_status dm,
+			   bool en);
+int charger_dev_get_rfc_dp_dm(struct charger_device *dev, bool dp);
+int charger_dev_i2c_trans(struct charger_device *dev, bool en);
+int charger_dev_init_adc(struct charger_device *dev, bool en);
+int charger_dev_reset_ucp(struct charger_device *dev);
 
 static inline void *charger_dev_get_drvdata(
 	const struct charger_device *charger_dev)
